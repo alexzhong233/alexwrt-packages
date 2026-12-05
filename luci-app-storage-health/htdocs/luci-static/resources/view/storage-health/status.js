@@ -557,10 +557,15 @@ body[data-bg] .sh-view .sh-head-pill {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+}
+
+.sh-device-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .sh-device {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -930,6 +935,7 @@ body[data-bg] .sh-view .sh-head-pill {
 }
 
 .sh-raw {
+  margin-top: auto;
   border-top: 1px solid var(--sh-hairline);
   padding-top: 12px;
 }
@@ -1064,6 +1070,25 @@ body[data-bg] .sh-view .sh-head-pill {
   outline-offset: 3px;
 }
 
+@container (max-width: 560px) {
+  .sh-specs,
+  .sh-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sh-meter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sh-mount {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .sh-mount-usage {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   .sh-view {
     --sh-text: var(--text, #e9eff9);
@@ -1079,16 +1104,18 @@ body[data-bg] .sh-view .sh-head-pill {
 }
 
 @media (max-width: 1120px) {
-  .sh-device-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .sh-quick-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .sh-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .sh-device-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2477,7 +2504,7 @@ function renderSection(key, title, description, cards) {
     '<div class="sh-section-head"><div><h2>' + esc(title) + '</h2>' +
     '<p>' + esc(description) + '</p></div>' +
     '<span class="sh-section-count">' + cards.length + ' ' + _('个设备') + '</span></div>' +
-    '<div class="sh-device-grid">' + cards.join('') + '</div>' +
+    '<div class="sh-device-grid' + (cards.length === 1 ? ' is-single' : '') + '">' + cards.join('') + '</div>' +
     '</section>';
 }
 
@@ -2775,8 +2802,12 @@ return view.extend({
       return renderDiskCard(item, index, state);
     });
 
-    html += renderSection('emmc', _('内置 eMMC'), _('Pre-EOL、寿命消耗与写入活动'), emmcCards);
-    html += renderSection('disk', _('外接硬盘 / USB'), _('SMART 健康、介质寿命与错误计数'), diskCards);
+    if (this._filter === 'all') {
+      html += renderSection('all', _('存储设备明细'), _('内置 eMMC 与外接硬盘 / USB 健康、寿命、写入活动与挂载分区'), emmcCards.concat(diskCards));
+    } else {
+      html += renderSection('emmc', _('内置 eMMC'), _('Pre-EOL、寿命消耗与写入活动'), emmcCards);
+      html += renderSection('disk', _('外接硬盘 / USB'), _('SMART 健康、介质寿命与错误计数'), diskCards);
+    }
 
     if (!analysis.total)
       html += renderEmpty(this._filter !== 'all');
