@@ -1,0 +1,11 @@
+{
+	"luci-app-storage-health": {
+		"description": "Read-only access to storage health information",
+		"read": {
+			"file": {
+				"/usr/libexec/storage-health-info": [ "exec" ]
+			}
+		},
+		"write": {}
+	}
+}

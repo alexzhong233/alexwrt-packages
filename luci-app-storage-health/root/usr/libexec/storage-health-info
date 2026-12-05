@@ -1,0 +1,557 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# storage-health-info - collect eMMC / USB / SATA / NVMe health data as JSON.
+# Target: BusyBox ash + /usr/share/libubox/jshn.sh on OpenWrt.
+# Every >2 GiB byte calculation is delegated to awk to avoid 32-bit ash overflow.
+
+. /usr/share/libubox/jshn.sh
+
+sysfs() {
+	[ -r "$1" ] || return 0
+	cat "$1" 2>/dev/null | tr -d '\r\n' | sed -e 's/^[ \t]*//' -e 's/[ \t]*$//'
+}
+
+num() {
+	local v="${1:-}"
+	case "$v" in
+		''|*[!0-9]*) printf '0'; return ;;
+	esac
+	while [ "${#v}" -gt 1 ] && [ "${v#0}" != "$v" ]; do
+		v="${v#0}"
+	done
+	printf '%s' "$v"
+}
+
+firstint() {
+	local v="${1:-}"
+	v="${v%%[!0-9]*}"
+	num "$v"
+}
+
+hexdec() {
+	local v="${1:-0}"
+	case "$v" in
+		0x*|0X*) printf '%d' "$((v))" 2>/dev/null || printf '0' ;;
+		*) printf '%d' "$v" 2>/dev/null || printf '0' ;;
+	esac
+}
+
+to_bytes() {
+	awk -v s="$(num "$1")" 'BEGIN { printf "%.0f", s * 512 }'
+}
+
+vendor_from_manfid() {
+	local fid="$1" norm
+	norm=$(printf '%s\n' "$fid" | awk '{
+		v = tolower($0)
+		sub(/^0x/, "", v)
+		sub(/^0+/, "", v)
+		if (v == "") v = "0"
+		if (length(v) == 1) v = "0" v
+		print v
+	}')
+	case "$norm" in
+		02|45)    printf '%s' 'SanDisk / WD' ;;
+		11)       printf '%s' 'Toshiba / Kioxia' ;;
+		13|2c|fe) printf '%s' 'Micron' ;;
+		15)       printf '%s' 'Samsung' ;;
+		70)       printf '%s' 'Kingston' ;;
+		88|d6)    printf '%s' 'Foresee / Longsys' ;;
+		90)       printf '%s' 'SK Hynix' ;;
+		4e)       printf '%s' 'YMTC' ;;
+		*)        printf '%s' "Unknown ($fid)" ;;
+	esac
+}
+
+extcsd_get() {
+	printf '%s\n' "$EXT_CSD_TEXT" | awk -v r="$1" '
+		{
+			p = index($0, "[" r ":")
+			if (p > 0) {
+				v = substr($0, p + length(r) + 2)
+				sub(/\].*$/, "", v)
+			} else {
+				p = index($0, "[" r "]")
+				if (p > 0) {
+					v = substr($0, p + length(r) + 2)
+					sub(/^[[:space:]]*(:|is)[[:space:]]*/, "", v)
+				} else {
+					next
+				}
+			}
+			gsub(/^[ \t]+|[ \t]+$/, "", v)
+			print v
+			exit
+		}'
+}
+
+has_str() {
+	printf '%s\n' "$1" | awk -v pat="$2" '
+		BEGIN { pat = tolower(pat) }
+		index(tolower($0), pat) > 0 { found = 1 }
+		END { exit(found ? 0 : 1) }'
+}
+
+label_value() {
+	printf '%s\n' "$1" | awk -v pat="$2" '
+		BEGIN { pat = tolower(pat) }
+		index(tolower($0), pat) > 0 {
+			p = index($0, ":")
+			if (p > 0) {
+				v = substr($0, p + 1)
+				gsub(/^[ \t]+|[ \t]+$/, "", v)
+				print v
+				exit
+			}
+		}'
+}
+
+attr_value() {
+	printf '%s\n' "$1" | awk -v name="$2" '
+		BEGIN { name = tolower(name) }
+		$1 ~ /^[0-9]+$/ && NF >= 5 && index(tolower($0), name) > 0 { print $4; exit }'
+}
+
+attr_raw() {
+	printf '%s\n' "$1" | awk -v name="$2" '
+		BEGIN { name = tolower(name) }
+		$1 ~ /^[0-9]+$/ && NF >= 10 && index(tolower($0), name) > 0 { print $10; exit }'
+}
+
+attr_raw_id() {
+	printf '%s\n' "$1" | awk -v id="$2" '
+		$1 ~ /^[0-9]+$/ && $1 == id && NF >= 10 { print $10; exit }'
+}
+
+overlay_backed_by() {
+	local base="$1" src mp fst opts rest
+	while read -r src mp fst opts rest; do
+		[ "$mp" = "/overlay" ] || continue
+		case "$src" in
+			/dev/$base|/dev/$base[p0-9]*) return 0 ;;
+		esac
+	done < /proc/mounts
+	return 1
+}
+
+emit_mounts() {
+	local base="$1" src mp fst opts rest ov=0 line total used avail pct noatime match disp
+	overlay_backed_by "$base" && ov=1
+
+	# Detect loop devices backed by this block device (e.g. /dev/loop0 -> mmcblk0p18)
+	local ldevs="" lf bfile ldir ldev
+	for lf in /sys/block/loop*/loop/backing_file; do
+		[ -r "$lf" ] || continue
+		bfile=$(cat "$lf" 2>/dev/null)
+		case "$bfile" in
+			*"/$base"|*"/${base}p"[0-9]*|*"/${base}"[0-9]*|"$base"|"${base}p"[0-9]*)
+				ldir=${lf%/loop/backing_file}
+				ldev="/dev/${ldir##*/}"
+				ldevs="$ldevs $ldev "
+				;;
+		esac
+	done
+
+	while read -r src mp fst opts rest; do
+		match=0
+		disp="$src"
+		case "$src" in
+			/dev/$base|/dev/$base[p0-9]*|/dev/$base[0-9]*) match=1 ;;
+		esac
+		case "$ldevs" in
+			*" $src "*) match=1 ;;
+		esac
+		if [ "$ov" = 1 ] && [ "$fst" = "overlay" ]; then
+			case "$opts" in
+				*"/overlay"*) match=1 ;;
+			esac
+		fi
+		[ "$match" = 1 ] || continue
+
+		line=$(df -Pk "$mp" 2>/dev/null | awk 'NR == 2 { print $2, $3, $4, $5 }')
+		set -- $line
+		total=$(num "$1"); used=$(num "$2"); avail=$(num "$3")
+		pct="$4"; pct=$(num "${pct%\%}")
+		case ",$opts," in
+			*,noatime,*) noatime=1 ;;
+			*) noatime=0 ;;
+		esac
+
+		json_add_object
+		json_add_string mountpoint "$mp"
+		json_add_string device "$disp"
+		json_add_string fstype "$fst"
+		json_add_string options "$opts"
+		json_add_string total_kb "$total"
+		json_add_string used_kb "$used"
+		json_add_string avail_kb "$avail"
+		json_add_int use_pct "$pct"
+		json_add_boolean noatime "$noatime"
+		json_close_object
+	done < /proc/mounts
+}
+
+SMART_TYPE="none"
+SMART_OUTPUT=""
+
+probe_smart() {
+	local blk="$1" flags out last=""
+	SMART_TYPE="none"
+	SMART_OUTPUT=""
+	for flags in "" "-d sat" "-d sntjmicron" "-d sntrealtek" "-d scsi"; do
+		out=$(smartctl -i -H -A $flags "/dev/$blk" 2>/dev/null)
+		[ -n "$out" ] || continue
+		last="$out"
+		if [ -z "$flags" ]; then
+			SMART_TYPE="auto"
+		else
+			SMART_TYPE="${flags#-d }"
+		fi
+		if printf '%s\n' "$out" | grep -qiE 'Device Model:|Model Number:|SMART overall-health|SMART Health Status:'; then
+			SMART_OUTPUT="$out"
+			return 0
+		fi
+	done
+	SMART_OUTPUT="$last"
+	[ -n "$last" ] || SMART_TYPE="none"
+}
+
+timestamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)
+[ -n "$timestamp" ] || timestamp=$(date '+%s' 2>/dev/null)
+uptime_raw=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
+uptime_sec=$(num "${uptime_raw%%.*}")
+
+json_init
+json_add_string timestamp "$timestamp"
+json_add_int uptime_sec "$uptime_sec"
+
+# -------------------------------- eMMC ------------------------------
+json_add_array emmc
+for d in /sys/bus/mmc/devices/*; do
+	[ -d "$d" ] || continue
+	[ "$(sysfs "$d/type")" = "MMC" ] || continue
+
+	blk=""
+	for b in "$d"/block/*; do
+		[ -e "$b" ] || continue
+		bname="${b##*/}"
+		case "$bname" in
+			mmcblk[0-9]*)
+				case "$bname" in
+					*boot*|*rpmb*|*p[0-9]*) continue ;;
+				esac
+				blk="$bname"
+				break
+				;;
+		esac
+	done
+	[ -n "$blk" ] || continue
+
+	bus_id="${d##*/}"
+	name=$(sysfs "$d/name")
+	manfid=$(sysfs "$d/manfid")
+	oemid=$(sysfs "$d/oemid")
+	serial=$(sysfs "$d/serial")
+	card_date=$(sysfs "$d/date")
+	hwrev=$(sysfs "$d/hwrev")
+	fwrev=$(sysfs "$d/fwrev")
+	vendor=$(vendor_from_manfid "$manfid")
+
+	life_a_raw=""; life_b_raw=""; pre_eol_raw=""
+	if [ -r "$d/life_time" ]; then
+		set -- $(sysfs "$d/life_time")
+		life_a_raw="$1"
+		life_b_raw="$2"
+	fi
+	[ -r "$d/pre_eol_info" ] && pre_eol_raw=$(sysfs "$d/pre_eol_info")
+
+	size_sectors=$(num "$(sysfs "/sys/block/$blk/size")")
+	set -- $(cat "/sys/block/$blk/stat" 2>/dev/null)
+	rio=$(num "${1:-0}");   rsect=$(num "${3:-0}")
+	wio=$(num "${5:-0}");   wsect=$(num "${7:-0}")
+	dio=$(num "${12:-0}")
+
+	EXT_CSD_TEXT=""
+	ext_csd_rev=""; cache_size=""; cache_ctrl=0
+	bkops_support=0; bkops_en=0; trim_mult=0
+	boot_size_multi=0; rpmb_size_mult=0; raw_extcsd=""
+
+	if command -v mmc >/dev/null 2>&1 && [ -e "/dev/$blk" ]; then
+		EXT_CSD_TEXT=$(mmc extcsd read "/dev/$blk" 2>/dev/null)
+	fi
+
+	if [ -n "$EXT_CSD_TEXT" ]; then
+		ext_csd_rev=$(printf '%s\n' "$EXT_CSD_TEXT" | awk '
+			/Extended CSD rev/ {
+				v = $0
+				sub(/^.*Extended CSD rev[[:space:]]*/, "", v)
+				sub(/[[:space:]]+is supported.*$/, "", v)
+				gsub(/^[ \t]+|[ \t]+$/, "", v)
+				print v
+				exit
+			}')
+		cache_size=$(extcsd_get "CACHE_SIZE")
+		case "$cache_size" in
+			*"KiB"*) cache_size=$(awk -v n="$(firstint "$cache_size")" 'BEGIN { printf "%.0f", n * 1024 }') ;;
+			*"MiB"*) cache_size=$(awk -v n="$(firstint "$cache_size")" 'BEGIN { printf "%.0f", n * 1048576 }') ;;
+			*) cache_size=$(firstint "$cache_size") ;;
+		esac
+		cache_ctrl=$(hexdec "$(extcsd_get "CACHE_CTRL")")
+		bkops_support=$(hexdec "$(extcsd_get "BKOPS_SUPPORT")")
+		bkops_en=$(hexdec "$(extcsd_get "BKOPS_EN")")
+		trim_mult=$(hexdec "$(extcsd_get "TRIM_MULT")")
+		boot_size_multi=$(hexdec "$(extcsd_get "BOOT_SIZE_MULTI")")
+		rpmb_size_multi=$(hexdec "$(extcsd_get "RPMB_SIZE_MULT")")
+
+		[ -n "$life_a_raw" ] || life_a_raw=$(extcsd_get "EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_A")
+		[ -n "$life_a_raw" ] || life_a_raw=$(extcsd_get "DEVICE_LIFE_TIME_EST_TYP_A")
+		[ -n "$life_b_raw" ] || life_b_raw=$(extcsd_get "EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_B")
+		[ -n "$life_b_raw" ] || life_b_raw=$(extcsd_get "DEVICE_LIFE_TIME_EST_TYP_B")
+		[ -n "$pre_eol_raw" ] || pre_eol_raw=$(extcsd_get "EXT_CSD_PRE_EOL_INFO")
+		[ -n "$pre_eol_raw" ] || pre_eol_raw=$(extcsd_get "PRE_EOL_INFO")
+
+		raw_extcsd=$(printf '%s\n' "$EXT_CSD_TEXT" | awk '
+			/Extended CSD rev|LIFE_TIME|PRE_EOL|CACHE|BKOPS|TRIM|SEC_COUNT|BOOT_SIZE|RPMB_SIZE/ {
+				print
+				++n
+				if (n >= 40) exit
+			}')
+	fi
+	[ -n "$cache_size" ] || cache_size="0"
+
+	json_add_object
+	json_add_string device "/dev/$blk"
+	json_add_string bus_id "$bus_id"
+	json_add_string name "$name"
+	json_add_string vendor "$vendor"
+	json_add_string manfid "$manfid"
+	json_add_string oemid "$oemid"
+	json_add_string serial "$serial"
+	json_add_string date "$card_date"
+	json_add_string hwrev "$hwrev"
+	json_add_string fwrev "$fwrev"
+	json_add_string size_bytes "$(to_bytes "$size_sectors")"
+	json_add_int life_a "$(hexdec "${life_a_raw:-0}")"
+	json_add_int life_b "$(hexdec "${life_b_raw:-0}")"
+	json_add_int pre_eol "$(hexdec "${pre_eol_raw:-0}")"
+	json_add_int read_ios "$rio"
+	json_add_string read_bytes "$(to_bytes "$rsect")"
+	json_add_int write_ios "$wio"
+	json_add_string write_bytes "$(to_bytes "$wsect")"
+	json_add_int discard_ios "$dio"
+	json_add_string ext_csd_rev "$ext_csd_rev"
+	json_add_string cache_size "$cache_size"
+	json_add_int cache_ctrl "$cache_ctrl"
+	json_add_int bkops_support "$bkops_support"
+	json_add_int bkops_en "$bkops_en"
+	json_add_int trim_mult "$trim_mult"
+	json_add_int boot_size_multi "$boot_size_multi"
+	json_add_int rpmb_size_mult "$rpmb_size_multi"
+	json_add_string raw_extcsd "$raw_extcsd"
+	json_add_array mounts
+	emit_mounts "$blk"
+	json_close_array
+	json_close_object
+done
+json_close_array
+
+# ------------------------------ disks ------------------------------
+json_add_array disks
+for bd in /sys/block/sd* /sys/block/nvme*n*; do
+	[ -e "$bd" ] || continue
+	blk="${bd##*/}"
+	case "$blk" in
+		sd*[0-9]|nvme*n*p*) continue ;;
+	esac
+	[ -d "/sys/block/$blk" ] || continue
+
+	rotational=$(num "$(sysfs "/sys/block/$blk/queue/rotational")")
+	size_sectors=$(num "$(sysfs "/sys/block/$blk/size")")
+	set -- $(cat "/sys/block/$blk/stat" 2>/dev/null)
+	rio=$(num "${1:-0}");   rsect=$(num "${3:-0}")
+	wio=$(num "${5:-0}");   wsect=$(num "${7:-0}")
+	dio=$(num "${12:-0}")
+
+	transport="scsi"
+	case "$blk" in nvme*) transport="nvme" ;; esac
+	devpath=$(readlink -f "/sys/block/$blk/device" 2>/dev/null)
+	if [ "$transport" = "scsi" ]; then
+		case "$devpath" in
+			*/usb*|*/USB*) transport="usb" ;;
+			*/ata*|*/atapi*|*/sat*) transport="sata" ;;
+		esac
+	fi
+
+	usb_id=""
+	if [ "$transport" = "usb" ] && [ -n "$devpath" ]; then
+		p="$devpath"; vid=""; pid=""
+		while [ -n "$p" ] && [ "$p" != "/" ]; do
+			[ -n "$vid" ] || vid=$(sysfs "$p/idVendor")
+			[ -n "$pid" ] || pid=$(sysfs "$p/idProduct")
+			if [ -n "$vid" ] && [ -n "$pid" ]; then
+				usb_id="$vid:$pid"
+				break
+			fi
+			p="${p%/*}"
+		done
+	fi
+
+	SMART_OUTPUT=""; SMART_TYPE="none"
+	if command -v smartctl >/dev/null 2>&1; then
+		probe_smart "$blk"
+	fi
+	smart_out="$SMART_OUTPUT"
+	smart_type="$SMART_TYPE"
+
+	model=$(label_value "$smart_out" "Device Model:")
+	[ -n "$model" ] || model=$(label_value "$smart_out" "Model Number:")
+	[ -n "$model" ] || model=$(sysfs "/sys/block/$blk/device/model")
+
+	serial=$(label_value "$smart_out" "Serial Number:")
+	[ -n "$serial" ] || serial=$(sysfs "/sys/block/$blk/device/serial")
+
+	firmware=$(label_value "$smart_out" "Firmware Version:")
+	[ -n "$firmware" ] || firmware=$(label_value "$smart_out" "Revision:")
+	[ -n "$firmware" ] || firmware=$(sysfs "/sys/block/$blk/device/rev")
+
+	vendor=$(sysfs "/sys/block/$blk/device/vendor")
+	[ -n "$vendor" ] || vendor=$(sysfs "/sys/block/$blk/device/manufacturer")
+	if [ -z "$vendor" ] && [ -n "$model" ]; then
+		vendor="${model%% *}"
+	fi
+
+	health="UNKNOWN"
+	h=$(label_value "$smart_out" "SMART overall-health self-assessment test result")
+	[ -n "$h" ] || h=$(label_value "$smart_out" "SMART Health Status")
+	case "$h" in
+		*PASSED*|*OK*) health="PASSED" ;;
+		*FAILED*|*FAILURE*|*ERROR*) health="FAILED" ;;
+	esac
+
+	smart_available=0
+	ss=$(label_value "$smart_out" "SMART support is:")
+	case "$ss" in *Available*) smart_available=1 ;; esac
+	[ "$health" = "UNKNOWN" ] || smart_available=1
+
+	is_ssd=0
+	[ "$rotational" = "0" ] && is_ssd=1
+	has_str "$smart_out" "Solid State Device" && is_ssd=1
+	for a in Media_Wearout_Indicator SSD_Life_Left Percent_Lifetime_Remain \
+	         Wear_Leveling_Count Available_Reservd_Space Program_Fail Erase_Fail; do
+		[ -n "$(attr_value "$smart_out" "$a")" ] && is_ssd=1
+	done
+	has_str "$smart_out" "Percentage Used" && is_ssd=1
+
+	trim_available=0
+	if [ -r "/sys/block/$blk/queue/discard_max_bytes" ]; then
+		[ "$(num "$(sysfs "/sys/block/$blk/queue/discard_max_bytes")")" -gt 0 ] && trim_available=1
+	fi
+	tv=$(label_value "$smart_out" "TRIM Command:")
+	case "$tv" in *Available*|*Supported*) trim_available=1 ;; esac
+	has_str "$smart_out" "Data Set Management TRIM supported" && trim_available=1
+	[ "$transport" = "nvme" ] && trim_available=1
+
+	temp=$(label_value "$smart_out" "Temperature:")
+	[ -n "$temp" ] || temp=$(attr_raw "$smart_out" "Temperature_Celsius")
+	[ -n "$temp" ] || temp=$(attr_raw "$smart_out" "Temperature_Internal")
+	temp=$(firstint "$temp")
+
+	poh=$(attr_raw "$smart_out" "Power_On_Hours")
+	[ -n "$poh" ] || poh=$(label_value "$smart_out" "Power On Hours")
+	poh=$(firstint "$poh")
+
+	pc=$(attr_raw "$smart_out" "Power_Cycle_Count")
+	[ -n "$pc" ] || pc=$(label_value "$smart_out" "Power Cycles")
+	pc=$(firstint "$pc")
+
+	life=""
+	for a in Percent_Lifetime_Remain SSD_Life_Left; do
+		v=$(attr_value "$smart_out" "$a")
+		if [ -n "$v" ]; then
+			life=$(firstint "$v")
+			break
+		fi
+	done
+	if [ -z "$life" ]; then
+		pu=$(label_value "$smart_out" "Percentage Used")
+		if [ -n "$pu" ]; then
+			life=$((100 - $(firstint "$pu")))
+			[ "$life" -lt 0 ] && life=0
+			[ "$life" -gt 100 ] && life=100
+		fi
+	fi
+	if [ -z "$life" ]; then
+		# Check Silicon Motion / Phison SSD life IDs (169, 231) when present as 0..100
+		for id in 169 231; do
+			v=$(attr_raw_id "$smart_out" "$id")
+			if [ -n "$v" ]; then
+				life=$(firstint "$v")
+				[ "$life" -gt 100 ] && life=100
+				break
+			fi
+		done
+	fi
+	if [ -z "$life" ]; then
+		for a in Media_Wearout_Indicator Wear_Leveling_Count; do
+			v=$(attr_value "$smart_out" "$a")
+			if [ -n "$v" ]; then
+				life=$(firstint "$v")
+				break
+			fi
+		done
+	fi
+	life=$(num "$life")
+
+	reallocated=$(attr_raw "$smart_out" "Reallocated_Sector_Ct")
+	[ -n "$reallocated" ] || reallocated=$(attr_raw "$smart_out" "Reallocated_Event_Count")
+	reallocated=$(firstint "$reallocated")
+
+	program_fail=$(attr_raw "$smart_out" "Program_Fail")
+	program_fail=$(firstint "$program_fail")
+
+	erase_fail=$(attr_raw "$smart_out" "Erase_Fail")
+	erase_fail=$(firstint "$erase_fail")
+
+	uncorrectable=$(attr_raw "$smart_out" "Reported_Uncorrect")
+	[ -n "$uncorrectable" ] || uncorrectable=$(attr_raw "$smart_out" "Uncorrectable_Error_Cnt")
+	[ -n "$uncorrectable" ] || uncorrectable=$(label_value "$smart_out" "Media and Data Integrity Errors")
+	uncorrectable=$(firstint "$uncorrectable")
+
+	json_add_object
+	json_add_string device "/dev/$blk"
+	json_add_string model "$model"
+	json_add_string vendor "$vendor"
+	json_add_string transport "$transport"
+	json_add_string usb_id "$usb_id"
+	json_add_string size_bytes "$(to_bytes "$size_sectors")"
+	json_add_int rotational "$rotational"
+	json_add_int read_ios "$rio"
+	json_add_string read_bytes "$(to_bytes "$rsect")"
+	json_add_int write_ios "$wio"
+	json_add_string write_bytes "$(to_bytes "$wsect")"
+	json_add_int discard_ios "$dio"
+	json_add_string smart_type "$smart_type"
+	json_add_boolean smart_available "$smart_available"
+	json_add_string smart_health "$health"
+	json_add_string serial "$serial"
+	json_add_string firmware "$firmware"
+	json_add_boolean is_ssd "$is_ssd"
+	json_add_boolean trim_available "$trim_available"
+	json_add_int temp_c "$temp"
+	json_add_int power_on_hours "$poh"
+	json_add_int power_cycles "$pc"
+	json_add_int remaining_life_pct "$life"
+	json_add_int reallocated_sectors "$reallocated"
+	json_add_int program_fail "$program_fail"
+	json_add_int erase_fail "$erase_fail"
+	json_add_int uncorrectable_errors "$uncorrectable"
+	json_add_string raw_smart "$smart_out"
+	json_add_array mounts
+	emit_mounts "$blk"
+	json_close_array
+	json_close_object
+done
+json_close_array
+
+json_dump
