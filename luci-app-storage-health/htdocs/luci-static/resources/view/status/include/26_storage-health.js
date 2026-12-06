@@ -647,7 +647,7 @@ function hasLifeIndicator(item) {
     }
   }
 
-  return /percent_lifetime_remain|ssd_life_left|media_wearout_indicator|wear_leveling_count|percentage used|remaining life|life left/i.test(text);
+  return (/percent_lifetime_remain|ssd_life_left|media_wearout_indicator|wear_leveling_count|percentage used|remaining life|life left/i).test(text);
 }
 
 function diskRemainingLife(item) {
@@ -728,7 +728,7 @@ function diskDeviceLabel(item) {
     return '—';
 
   device = String(device);
-  return /^\/dev\//.test(device) ? device : '/dev/' + device;
+  return device.indexOf('/dev/') === 0 ? device : '/dev/' + device;
 }
 
 function barHtml(percent, tone) {
