@@ -360,27 +360,42 @@ body[data-bg] .wt-view .wt-head-pill {
   white-space: nowrap;
 }
 
+.wt-view input.wt-input[type="text"],
+.wt-editor input.wt-input[type="text"],
+.wt-export input.wt-input[type="text"],
 .wt-input {
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
+  display: block;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  min-height: 36px;
+  height: auto !important;
+  margin: 0;
+  padding: 7px 11px !important;
   border: 1px solid var(--wt-hairline);
-  border-radius: 9px;
+  border-radius: 10px !important;
   background: var(--wt-sunken);
   color: var(--wt-text);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px !important;
+  line-height: 1.4;
+  box-sizing: border-box;
 }
 
+.wt-view input.wt-input[type="text"]:focus,
+.wt-editor input.wt-input[type="text"]:focus,
+.wt-export input.wt-input[type="text"]:focus,
 .wt-input:focus {
   border-color: var(--wt-brand);
   outline: 2px solid rgba(75, 120, 239, .18);
   outline-offset: 0;
 }
 
+.wt-endpoint-field input.wt-endpoint-input[type="text"],
 .wt-endpoint-input {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0% !important;
+  width: auto !important;
+  min-width: 0 !important;
 }
 
 .wt-button {
@@ -1023,6 +1038,7 @@ body[data-bg] .wt-view .wt-head-pill {
 
 .wt-field {
   display: grid;
+  align-content: start;
   gap: 4px;
   min-width: 0;
 }
@@ -1044,6 +1060,7 @@ body[data-bg] .wt-view .wt-head-pill {
 .wt-field-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 9px;
 }
 
@@ -3619,7 +3636,7 @@ return view.extend({
     var serverInput = textInput(iface.publicKey || '', _('服务器公钥（自动探测）'));
     var endpointInput = textInput(endpointDefault, _('公网地址:监听端口'));
     var mtuInput = textInput(mtuDefault, _('接口 MTU'));
-    var dnsInput = textInput('', _('全局出口将自动填入 LAN 网关'));
+    var dnsInput = textInput('', _('全局出口自动填入'));
     var customInput = textInput(customDefault, _('例如：LAN 网段, 0.0.0.0/0'));
     var qrNode = E('div', { 'class': 'wt-qr' });
     var confNode = E('pre', { 'class': 'wt-conf' });
@@ -3879,7 +3896,7 @@ return view.extend({
     var privInput = textInput(peer ? peer.privateKey : '', _('自动生成，用于导出客户端配置'));
     var pskInput = textInput(peer ? peer.presharedKey : '', _('可选，预共享密钥'));
     var keepInput = textInput(peer ? peer.keepalive : '', _('可选，例如 25'));
-    var hostInput = textInput(peer ? peer.endpointHost : '', _('仅服务器主动连对端时填写，漫游端留空'));
+    var hostInput = textInput(peer ? peer.endpointHost : '', _('可选，漫游端留空'));
     var portInput = textInput(peer ? peer.endpointPort : '', _('可选，对端固定端口'));
     var routeInput = E('input', { 'type': 'checkbox' });
     var enabledInput = E('input', { 'type': 'checkbox' });
