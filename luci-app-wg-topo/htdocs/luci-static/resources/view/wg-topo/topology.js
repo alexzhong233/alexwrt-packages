@@ -61,7 +61,10 @@ var CSS = `
   padding: 18px 18px 54px;
 }
 
-.wt-view * {
+.wt-view *,
+.wt-editor *,
+.wt-export *,
+.wt-confirm * {
   box-sizing: border-box;
 }
 
@@ -76,14 +79,16 @@ var CSS = `
 .wt-editor h3,
 .wt-editor h4,
 .wt-editor p,
-.wt-export p {
+.wt-export p,
+.wt-confirm p {
   margin: 0;
   color: inherit;
 }
 
 .wt-view button,
 .wt-editor button,
-.wt-export button {
+.wt-export button,
+.wt-modal-footer button {
   font: inherit;
   cursor: pointer;
 }
@@ -916,10 +921,41 @@ body[data-bg] .wt-view .wt-head-pill {
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 }
 
+.modal.wt-modal-wide {
+  width: min(820px, 94vw) !important;
+  max-width: min(820px, 94vw) !important;
+}
+
+.modal.wt-modal-sm {
+  width: min(460px, 92vw) !important;
+  max-width: min(460px, 92vw) !important;
+}
+
+.wt-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--wt-hairline, rgba(128, 128, 128, .2));
+  flex-wrap: wrap;
+}
+
+.wt-tab-ro {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--wt-sunken);
+  color: var(--wt-muted);
+}
+
 .wt-editor {
   display: grid;
   gap: 16px;
-  width: min(780px, 88vw);
+  width: 100%;
+  max-width: 100%;
 }
 
 .wt-editor-head {
@@ -1058,7 +1094,8 @@ body[data-bg] .wt-view .wt-head-pill {
 .wt-export {
   display: grid;
   gap: 14px;
-  width: min(760px, 88vw);
+  width: 100%;
+  max-width: 100%;
 }
 
 .wt-export-tabs {
@@ -1114,8 +1151,9 @@ body[data-bg] .wt-view .wt-head-pill {
 
 .wt-qr svg {
   width: 100%;
-  max-width: 280px;
+  max-width: 260px;
   height: auto;
+  display: block;
 }
 
 .wt-qr-error {
@@ -1168,7 +1206,8 @@ body[data-bg] .wt-view .wt-head-pill {
 .wt-confirm {
   display: grid;
   gap: 8px;
-  width: min(420px, 80vw);
+  width: 100%;
+  max-width: 100%;
 }
 
 .wt-confirm p {
@@ -1209,11 +1248,6 @@ body[data-bg] .wt-view .wt-head-pill {
   .wt-editor-grid,
   .wt-export-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .wt-editor,
-  .wt-export {
-    width: min(720px, 92vw);
   }
 }
 
@@ -1537,14 +1571,92 @@ function withPrefix(value, family) {
 
 function lanCidr(value, family) {
   var text = String(value === null || value === undefined ? '' : value).trim();
+  var slash;
+  var base;
+  var prefix;
+  var isV6;
+  var ipInt;
+  var mask;
+  var pos;
 
   if (!text)
     return '';
 
-  if (text.indexOf('/') >= 0)
+  slash = text.indexOf('/');
+  base = slash < 0 ? text : text.slice(0, slash).trim();
+  prefix = slash < 0 ? null : num(text.slice(slash + 1));
+  isV6 = family === 6 || base.indexOf(':') >= 0;
+
+  if (isV6) {
+    if (prefix === null)
+      prefix = 64;
+
+    prefix = clamp(prefix, 0, 128);
+    pos = base.indexOf('::');
+
+    if (pos >= 0 && prefix <= 64)
+      base = base.slice(0, pos + 2);
+
+    return base + '/' + prefix;
+  }
+
+  if (prefix === null)
+    prefix = 24;
+
+  prefix = clamp(prefix, 0, 32);
+  ipInt = ipv4ToInt(base);
+
+  if (ipInt === null)
+    return base + '/' + prefix;
+
+  mask = prefix === 0 ? 0 : (0xFFFFFFFF << (32 - prefix)) >>> 0;
+  return intToIpv4((ipInt & mask) >>> 0) + '/' + prefix;
+}
+
+function wgSubnetsOf(iface) {
+  var v4 = [];
+  var v6 = [];
+
+  asArray(iface && iface.addresses).forEach(function(entry) {
+    var base = stripCidr(entry);
+    var pfx = prefixOf(entry);
+
+    if (familyOf(base) === 6) {
+      if (pfx === null || pfx < 128)
+        v6.push(lanCidr(entry, 6));
+    }
+    else {
+      if (pfx === null || pfx < 32)
+        v4.push(lanCidr(entry, 4));
+    }
+  });
+
+  return { ipv4: uniqueList(v4), ipv6: uniqueList(v6) };
+}
+
+function normalizeQrSvg(svgText) {
+  var text = String(svgText === null || svgText === undefined ? '' : svgText);
+  var openEnd;
+  var tag;
+  var wMatch;
+  var hMatch;
+
+  if (!text || text.indexOf('<svg') < 0 || /viewBox\s*=/i.test(text))
     return text;
 
-  return text + (family === 6 ? '/64' : '/24');
+  openEnd = text.indexOf('>');
+
+  if (openEnd < 0)
+    return text;
+
+  tag = text.slice(0, openEnd);
+  wMatch = tag.match(/\bwidth=["']?(\d+(?:\.\d+)?)["']?/i);
+  hMatch = tag.match(/\bheight=["']?(\d+(?:\.\d+)?)["']?/i);
+
+  if (!wMatch || !hMatch)
+    return text;
+
+  return tag + ' viewBox="0 0 ' + wMatch[1] + ' ' + hMatch[1] + '"' + text.slice(openEnd);
 }
 
 function ipv4ToInt(value) {
@@ -1762,6 +1874,14 @@ function unsetOption(config, section, option) {
 }
 
 function setOrUnset(config, section, option, value) {
+  if (Array.isArray(value)) {
+    if (!value.length)
+      unsetOption(config, section, option);
+    else
+      uci.set(config, section, option, value);
+    return;
+  }
+
   if (value === null || value === undefined || value === '')
     unsetOption(config, section, option);
   else
@@ -1822,8 +1942,9 @@ function dumpAddressesOf(item) {
 
 function dumpMap(dump) {
   var map = {};
+  var items = Array.isArray(dump) ? dump : asArray(dump && dump.interface);
 
-  asArray(dump && dump.interface).forEach(function(item) {
+  items.forEach(function(item) {
     if (!isObject(item))
       return;
 
@@ -2108,9 +2229,11 @@ function liveEndpoint(live) {
     live.endpoint_address,
     live.endpointAddress
   ]);
+  var text = endpoint ? String(endpoint).trim() : '';
+  var lower = text.toLowerCase();
 
-  if (endpoint)
-    return String(endpoint);
+  if (text && lower !== '(none)' && lower !== 'none' && lower !== '(null)' && lower !== 'null' && text !== '-' && text !== '—')
+    return text;
 
   return joinEndpoint(
     firstDefined([ live.endpoint_host, live.endpointHost ]) || '',
@@ -2260,8 +2383,11 @@ function buildInstance(name, liveInstance, dumpItem, map) {
     traffic += peer.traffic;
   });
 
+  var managed = uciGet('network', name, 'proto') === 'wireguard';
+
   return {
     name: name,
+    managed: managed,
     publicKey: String(publicKey),
     addresses: addresses,
     listenPort: listenPort,
@@ -2428,7 +2554,23 @@ function extractExtraAllowed(peer) {
   return extras.join(' ');
 }
 
-function allocateIpv4(addresses, peers) {
+function isSamePeer(a, b) {
+  if (!a || !b)
+    return false;
+
+  if (a === b)
+    return true;
+
+  if (a.section && b.section && a.section === b.section)
+    return true;
+
+  if (a.publicKey && b.publicKey && a.publicKey === b.publicKey)
+    return true;
+
+  return false;
+}
+
+function allocateIpv4(addresses, peers, currentPeer) {
   var source = '';
   var server;
   var prefix;
@@ -2464,6 +2606,9 @@ function allocateIpv4(addresses, peers) {
   used[stripCidr(source)] = true;
 
   asArray(peers).forEach(function(peer) {
+    if (isSamePeer(peer, currentPeer))
+      return;
+
     asArray(peer.allowedIps).forEach(function(entry) {
       var base = stripCidr(entry);
 
@@ -2508,7 +2653,7 @@ function allocateIpv4(addresses, peers) {
   return '';
 }
 
-function allocateIpv6(addresses, peers) {
+function allocateIpv6(addresses, peers, currentPeer) {
   var source = '';
   var base;
   var used = {};
@@ -2529,6 +2674,9 @@ function allocateIpv6(addresses, peers) {
   used[base] = true;
 
   asArray(peers).forEach(function(peer) {
+    if (isSamePeer(peer, currentPeer))
+      return;
+
     asArray(peer.allowedIps).forEach(function(entry) {
       var value = stripCidr(entry);
 
@@ -2551,8 +2699,8 @@ function allocateIpv6(addresses, peers) {
 
 function suggestAddresses(iface, currentPeer) {
   return {
-    ipv4: allocateIpv4(iface.addresses, iface.peers),
-    ipv6: allocateIpv6(iface.addresses, iface.peers)
+    ipv4: allocateIpv4(iface.addresses, iface.peers, currentPeer),
+    ipv6: allocateIpv6(iface.addresses, iface.peers, currentPeer)
   };
 }
 
@@ -2758,7 +2906,7 @@ return view.extend({
       uci.load('network').catch(function() { return null; }),
       uci.load('wg_topo').catch(function() { return null; }),
       callGetWgInstances().catch(function() { return null; }),
-      callInterfaceDump().catch(function() { return { interface: [] }; })
+      callInterfaceDump().catch(function() { return []; })
     ]).then(function(results) {
       return { wg: results[2], dump: results[3] };
     });
@@ -2843,6 +2991,13 @@ return view.extend({
 
     this._model.list.forEach(function(iface) {
       var active = iface.name === self._activeName;
+      var children = [
+        E('span', {}, [ iface.name ]),
+        E('span', { 'class': 'wt-tab-count' }, [ String(iface.peers.length) ])
+      ];
+
+      if (!iface.managed)
+        children.push(E('span', { 'class': 'wt-tab-ro' }, [ _('只读') ]));
 
       tabs.appendChild(E('button', {
         'class': 'wt-tab' + (active ? ' is-active' : ''),
@@ -2851,10 +3006,7 @@ return view.extend({
         'data-wt-iface': iface.name,
         'aria-selected': active ? 'true' : 'false',
         'tabindex': active ? '0' : '-1'
-      }, [
-        E('span', {}, [ iface.name ]),
-        E('span', { 'class': 'wt-tab-count' }, [ String(iface.peers.length) ])
-      ]));
+      }, children));
     });
 
     tabs.addEventListener('click', function(event) {
@@ -2930,6 +3082,19 @@ return view.extend({
     if (iface.addresses.length)
       meta.push(iface.addresses.join(' · '));
 
+    if (!iface.managed) {
+      this._toolbarNode.appendChild(E('div', { 'class': 'wt-toolbar wt-card' }, [
+        E('div', { 'class': 'wt-toolbar-main' }, [
+          E('div', { 'class': 'wt-toolbar-kicker' }, [ _('当前接口') + ' · ' + iface.name + ' · ' + _('只读监控') ]),
+          E('div', { 'class': 'wt-toolbar-meta' }, [ meta.length ? meta.join(' · ') : _('未读取到接口参数') ])
+        ]),
+        E('div', { 'class': 'wt-toolbar-hint' }, [
+          _('该接口由外部服务管理（非 UCI wireguard 接口），当前仅提供只读拓扑与流量监控。')
+        ])
+      ]));
+      return;
+    }
+
     this._toolbarNode.appendChild(E('div', { 'class': 'wt-toolbar wt-card' }, [
       E('div', { 'class': 'wt-toolbar-main' }, [
         E('div', { 'class': 'wt-toolbar-kicker' }, [ _('当前接口') + ' · ' + iface.name ]),
@@ -2996,12 +3161,17 @@ return view.extend({
   _reload: function() {
     var self = this;
 
+    try { uci.unload('network'); } catch (ignored) {}
+    try { uci.unload('wg_topo'); } catch (ignored) {}
+
     return Promise.all([
+      uci.load('network').catch(function() { return null; }),
+      uci.load('wg_topo').catch(function() { return null; }),
       callGetWgInstances().catch(function() { return self._wgRaw; }),
       callInterfaceDump().catch(function() { return self._dumpRaw; })
     ]).then(function(results) {
-      self._wgRaw = results[0];
-      self._dumpRaw = results[1];
+      self._wgRaw = results[2];
+      self._dumpRaw = results[3];
       self._model = buildModel(self._wgRaw, self._dumpRaw);
 
       if (self._activeName && !self._findInterface(self._activeName))
@@ -3384,16 +3554,17 @@ return view.extend({
       return;
 
     var endpointDefault = iface.savedEndpoint || this._suggestEndpoint(iface);
-    var dnsDefault = iface.lan.gateway || '';
     var mtuDefault = iface.mtu || '';
     var privateDefault = peer.privateKey || '';
-    var customDefault = peer.allowedIps.join(' ');
+    var customDefault = peer.allowedIps.join(', ');
+    var wgSubnets = wgSubnetsOf(iface);
     var mode = 'lan';
+    var dnsTouched = false;
     var privateInput = textInput(privateDefault, _('客户端私钥（用于生成配置文件）'));
     var serverInput = textInput(iface.publicKey || '', _('服务器公钥（自动探测）'));
     var endpointInput = textInput(endpointDefault, _('公网地址:监听端口'));
     var mtuInput = textInput(mtuDefault, _('接口 MTU'));
-    var dnsInput = textInput(dnsDefault, _('DNS 地址'));
+    var dnsInput = textInput('', _('全局出口将自动填入 LAN 网关'));
     var customInput = textInput(customDefault, _('例如：LAN 网段, 0.0.0.0/0'));
     var qrNode = E('div', { 'class': 'wt-qr' });
     var confNode = E('pre', { 'class': 'wt-conf' });
@@ -3421,6 +3592,9 @@ return view.extend({
       button.addEventListener('click', function() {
         mode = definition.key;
 
+        if (!dnsTouched)
+          dnsInput.value = mode === 'global' ? (iface.lan.gateway || '') : '';
+
         tabButtons.forEach(function(other) {
           other.classList.toggle('is-active', other === button);
           other.setAttribute('aria-selected', other === button ? 'true' : 'false');
@@ -3439,16 +3613,24 @@ return view.extend({
         if (iface.lan.cidr)
           parts.push(iface.lan.cidr);
 
+        wgSubnets.ipv4.forEach(function(entry) {
+          parts.push(entry);
+        });
+
         if (iface.lan.ipv6Cidr)
           parts.push(iface.lan.ipv6Cidr);
 
-        return parts.join(', ');
+        wgSubnets.ipv6.forEach(function(entry) {
+          parts.push(entry);
+        });
+
+        return uniqueList(parts).join(', ');
       }
 
       if (mode === 'global')
         return '0.0.0.0/0, ::/0';
 
-      return customInput.value.trim();
+      return splitTokens(customInput.value).join(', ');
     }
 
     function buildConf() {
@@ -3487,26 +3669,32 @@ return view.extend({
 
     function update() {
       var conf = buildConf();
+      var hasPrivate = !!privateInput.value.trim();
       var warnings = [];
 
       confNode.textContent = conf;
 
-      try {
-        var svg = uqr.renderSVG(conf, { pixelSize: 4, whiteColor: '#ffffff', blackColor: '#111827' });
+      if (!hasPrivate) {
+        qrNode.innerHTML = '<div class="wt-qr-error">' + esc(_('当前未读取到客户端私钥，请在右侧粘贴或保存私钥后自动生成二维码')) + '</div>';
+      }
+      else {
+        try {
+          var svg = uqr.renderSVG(conf, { pixelSize: 4, whiteColor: '#ffffff', blackColor: '#111827' });
 
-        if (svg && svg.nodeType) {
-          qrNode.innerHTML = '';
-          qrNode.appendChild(svg);
+          if (svg && svg.nodeType) {
+            qrNode.innerHTML = '';
+            qrNode.appendChild(svg);
+          }
+          else {
+            qrNode.innerHTML = normalizeQrSvg(svg);
+          }
         }
-        else {
-          qrNode.innerHTML = svg;
+        catch (error) {
+          qrNode.innerHTML = '<div class="wt-qr-error">' + esc(_('二维码生成失败：') + errText(error)) + '</div>';
         }
       }
-      catch (error) {
-        qrNode.innerHTML = '<div class="wt-qr-error">' + esc(_('二维码生成失败：') + errText(error)) + '</div>';
-      }
 
-      if (!privateInput.value.trim())
+      if (!hasPrivate)
         warnings.push(_('缺少客户端私钥'));
 
       if (!serverInput.value.trim())
@@ -3518,8 +3706,8 @@ return view.extend({
       if (!peerAddressCidr(peer))
         warnings.push(_('缺少隧道地址'));
 
-      if (mode === 'lan' && !iface.lan.cidr && !iface.lan.ipv6Cidr)
-        warnings.push(_('未探测到 LAN 网段，请改用自定义模板'));
+      if (mode === 'lan' && !iface.lan.cidr && !iface.lan.ipv6Cidr && !wgSubnets.ipv4.length && !wgSubnets.ipv6.length)
+        warnings.push(_('未探测到 LAN 或 WireGuard 网段，请改用自定义模板'));
 
       hintNode.textContent = warnings.length
         ? _('提示：') + warnings.join('、') + _('，生成的配置需补全后才能连接。')
@@ -3532,8 +3720,43 @@ return view.extend({
     serverInput.addEventListener('input', update);
     endpointInput.addEventListener('input', update);
     mtuInput.addEventListener('input', update);
-    dnsInput.addEventListener('input', update);
+    dnsInput.addEventListener('input', function() {
+      dnsTouched = true;
+      update();
+    });
     customInput.addEventListener('input', update);
+
+    var saveKeyButton = null;
+
+    if (iface.managed && peer.publicKey) {
+      saveKeyButton = E('button', { 'class': 'wt-mini-button', 'type': 'button' }, [ _('保存私钥到路由器') ]);
+      saveKeyButton.addEventListener('click', function() {
+        var keyVal = privateInput.value.trim();
+
+        saveKeyButton.disabled = true;
+
+        ensureTopoSection(iface.name).then(function() {
+          setOrUnset('wg_topo', iface.name, 'peerkey_' + hashKey(peer.publicKey), keyVal);
+          return uci.save();
+        }).then(function() {
+          return uci.apply();
+        }).then(function() {
+          peer.privateKey = keyVal;
+          notify(keyVal ? _('私钥已保存到 wg_topo，后续可直接导出二维码') : _('已从 wg_topo 清除该节点私钥'));
+        }).catch(function(error) {
+          notify(_('保存私钥失败：') + errText(error), 'danger');
+        }).then(function() {
+          saveKeyButton.disabled = false;
+        });
+      });
+    }
+
+    var privateGroupChildren = [
+      formField(_('客户端私钥'), privateInput, _('服务器默认不保存既有节点私钥；粘贴后可点击下方按钮保存在 wg_topo'))
+    ];
+
+    if (saveKeyButton)
+      privateGroupChildren.push(E('div', { 'class': 'wt-inline-actions' }, [ saveKeyButton ]));
 
     var copyButton = E('button', { 'class': 'wt-button', 'type': 'button' }, [ _('复制配置') ]);
     var downloadButton = E('button', { 'class': 'wt-button wt-button-primary', 'type': 'button' }, [ _('下载 .conf') ]);
@@ -3554,33 +3777,38 @@ return view.extend({
       E('div', { 'class': 'wt-export-tabs', 'role': 'tablist' }, tabButtons),
       E('div', { 'class': 'wt-export-grid' }, [
         E('div', { 'class': 'wt-export-preview' }, [ qrNode, hintNode ]),
-        E('div', { 'class': 'wt-export-form' }, [
-          formField(_('客户端私钥'), privateInput, _('服务器通常不保存客户端私钥，可在此粘贴后生成二维码')),
+        E('div', { 'class': 'wt-export-form' }, privateGroupChildren.concat([
           formField(_('服务器公钥'), serverInput, _('自动从接口信息读取，缺失时可手动粘贴')),
           formField(_('Endpoint'), endpointInput, _('自动带入已保存的公网 Endpoint 或探测候选')),
           E('div', { 'class': 'wt-field-row' }, [
             formField('MTU', mtuInput),
-            formField('DNS', dnsInput)
+            formField('DNS', dnsInput, _('仅内网分流默认留空，全局出口自动填入 LAN 网关'))
           ]),
           customField
-        ])
+        ]))
       ]),
       E('div', { 'class': 'wt-export-actions' }, [ copyButton, downloadButton ]),
       confNode
     ]);
 
+    var footer = E('div', { 'class': 'wt-modal-footer right' }, [
+      E('button', {
+        'class': 'btn cbi-button cbi-button-neutral',
+        'type': 'button',
+        'click': function() { ui.hideModal(); }
+      }, [ _('关闭') ])
+    ]);
+
     update();
 
-    ui.showModal(_('导出节点配置') + ' · ' + peer.name, content, [
-      [ _('关闭'), 'cbi-button cbi-button-reset', function() { ui.hideModal(); } ]
-    ]);
+    ui.showModal(_('导出节点配置') + ' · ' + peer.name, [ content, footer ], 'wt-modal-wide');
   },
 
   _showEditor: function(peer) {
     var self = this;
     var iface = this._active();
 
-    if (!iface)
+    if (!iface || !iface.managed)
       return;
 
     var isEdit = !!peer;
@@ -3596,8 +3824,8 @@ return view.extend({
     var privInput = textInput(peer ? peer.privateKey : '', _('自动生成，用于导出客户端配置'));
     var pskInput = textInput(peer ? peer.presharedKey : '', _('可选，预共享密钥'));
     var keepInput = textInput(peer ? peer.keepalive : '', _('可选，例如 25'));
-    var hostInput = textInput(peer ? peer.endpointHost : '', _('可选，客户端公网地址'));
-    var portInput = textInput(peer ? peer.endpointPort : '', _('可选，客户端端口'));
+    var hostInput = textInput(peer ? peer.endpointHost : '', _('仅服务器主动连对端时填写，漫游端留空'));
+    var portInput = textInput(peer ? peer.endpointPort : '', _('可选，对端固定端口'));
     var routeInput = E('input', { 'type': 'checkbox' });
     var enabledInput = E('input', { 'type': 'checkbox' });
     var generateKeyButton = E('button', { 'class': 'wt-mini-button', 'type': 'button' }, [ _('生成密钥对') ]);
@@ -3696,72 +3924,85 @@ return view.extend({
         ]),
         editorGroup(_('连接参数'), [
           formField(_('持久保活'), keepInput, _('例如 25，留空则不写入')),
-          formField(_('客户端 Endpoint 地址'), hostInput, _('仅当服务器主动连接客户端时需要')),
-          formField(_('客户端 Endpoint 端口'), portInput),
-          E('span', { 'class': 'wt-field-hint' }, [ _('公钥、AllowedIPs 与地址会写入 network；私钥仅用于导出配置。') ])
+          formField(_('对端固定 Endpoint 地址'), hostInput, _('仅当服务器主动连接对端时需要，手机/电脑漫游端留空')),
+          formField(_('对端固定 Endpoint 端口'), portInput),
+          E('span', { 'class': 'wt-field-hint' }, [ _('公钥、AllowedIPs 与地址会写入 network；私钥仅保存在 wg_topo 供导出使用。') ])
         ])
       ])
     ]);
 
-    ui.showModal((isEdit ? _('编辑节点') : _('新建节点')) + ' · ' + iface.name, content, [
-      [ _('取消'), 'cbi-button cbi-button-reset', function() { ui.hideModal(); } ],
-      [ _('保存'), 'cbi-button cbi-button-apply', function() {
-        if (self._editorSaving)
-          return;
+    var cancelButton = E('button', {
+      'class': 'btn cbi-button cbi-button-reset',
+      'type': 'button',
+      'click': function() { ui.hideModal(); }
+    }, [ _('取消') ]);
 
-        self._editorSaving = true;
+    var saveButton = E('button', {
+      'class': 'btn cbi-button cbi-button-apply',
+      'type': 'button'
+    }, [ _('保存') ]);
 
-        var values = null;
+    saveButton.addEventListener('click', function() {
+      if (self._editorSaving)
+        return;
 
-        try {
-          values = collectPeerValues(iface, {
-            name: nameInput.value,
-            ipv4: v4Input.value,
-            ipv6: v6Input.value,
-            extra: extraInput.value,
-            publicKey: pubInput.value,
-            privateKey: privInput.value,
-            presharedKey: pskInput.value,
-            keepalive: keepInput.value,
-            endpointHost: hostInput.value,
-            endpointPort: portInput.value,
-            routeAllowed: routeInput.checked,
-            enabled: enabledInput.checked
-          });
-        }
-        catch (error) {
-          self._editorSaving = false;
-          notify(errText(error), 'danger');
-          return;
-        }
+      var values = null;
 
-        self._savePeer(peer, iface, values).then(function(saved) {
-          self._editorSaving = false;
-          ui.hideModal();
-
-          self._activeName = iface.name;
-
-          self._reload().then(function() {
-            if (isEdit)
-              return;
-
-            var savedPeer = self._findPeerByPublicKey(saved.publicKey) || saved.peer;
-
-            if (savedPeer)
-              self._showExport(savedPeer);
-          }).catch(function(error) {
-            notify(_('刷新失败：') + errText(error), 'danger');
-          });
-        }).catch(function(error) {
-          self._editorSaving = false;
-          notify(_('保存失败：') + errText(error), 'danger');
+      try {
+        values = collectPeerValues(iface, {
+          name: nameInput.value,
+          ipv4: v4Input.value,
+          ipv6: v6Input.value,
+          extra: extraInput.value,
+          publicKey: pubInput.value,
+          privateKey: privInput.value,
+          presharedKey: pskInput.value,
+          keepalive: keepInput.value,
+          endpointHost: hostInput.value,
+          endpointPort: portInput.value,
+          routeAllowed: routeInput.checked,
+          enabled: enabledInput.checked
         });
-      } ]
-    ]);
+      }
+      catch (error) {
+        notify(errText(error), 'danger');
+        return;
+      }
+
+      self._editorSaving = true;
+      saveButton.disabled = true;
+
+      self._savePeer(peer, iface, values).then(function(saved) {
+        self._editorSaving = false;
+        saveButton.disabled = false;
+        ui.hideModal();
+
+        self._activeName = iface.name;
+
+        self._reload().then(function() {
+          if (isEdit)
+            return;
+
+          var savedPeer = self._findPeerByPublicKey(saved.publicKey) || saved.peer;
+
+          if (savedPeer)
+            self._showExport(savedPeer);
+        }).catch(function(error) {
+          notify(_('刷新失败：') + errText(error), 'danger');
+        });
+      }).catch(function(error) {
+        self._editorSaving = false;
+        saveButton.disabled = false;
+        notify(_('保存失败：') + errText(error), 'danger');
+      });
+    });
+
+    var footer = E('div', { 'class': 'wt-modal-footer right' }, [ cancelButton, saveButton ]);
+
+    ui.showModal((isEdit ? _('编辑节点') : _('新建节点')) + ' · ' + iface.name, [ content, footer ], 'wt-modal-wide');
   },
 
   _savePeer: function(peer, iface, values) {
-    var self = this;
     var sectionId = peer && peer.section ? peer.section : null;
     var sectionPromise;
 
@@ -3780,7 +4021,7 @@ return view.extend({
       setOrUnset('network', sectionId, 'description', values.name);
       setOrUnset('network', sectionId, 'public_key', values.publicKey);
       setOrUnset('network', sectionId, 'preshared_key', values.presharedKey);
-      setOrUnset('network', sectionId, 'allowed_ips', values.allowedIps.join(' '));
+      setOrUnset('network', sectionId, 'allowed_ips', values.allowedIps);
       setOrUnset('network', sectionId, 'route_allowed_ips', values.routeAllowed ? '1' : '0');
       setOrUnset('network', sectionId, 'persistent_keepalive', values.keepalive);
       setOrUnset('network', sectionId, 'endpoint_host', values.endpointHost);
@@ -3809,7 +4050,7 @@ return view.extend({
           description: values.name,
           public_key: values.publicKey,
           preshared_key: values.presharedKey,
-          allowed_ips: values.allowedIps.join(' '),
+          allowed_ips: values.allowedIps,
           route_allowed_ips: values.routeAllowed ? '1' : '0',
           persistent_keepalive: values.keepalive,
           endpoint_host: values.endpointHost,
@@ -3846,37 +4087,60 @@ return view.extend({
 
   _confirmDelete: function(peer) {
     var self = this;
+    var deleting = false;
     var content = E('div', { 'class': 'wt-confirm' }, [
       E('p', {}, [ _('确定删除节点 ') + peer.name + _(' 吗？该操作会同时移除对应的 WireGuard Peer 配置。') ]),
       E('p', { 'class': 'wt-confirm-danger' }, [ _('删除后无法恢复。') ])
     ]);
 
-    ui.showModal(_('删除节点'), content, [
-      [ _('取消'), 'cbi-button cbi-button-reset', function() { ui.hideModal(); } ],
-      [ _('删除'), 'cbi-button cbi-button-remove', function() {
-        try {
-          uci.remove('network', peer.section);
+    var cancelButton = E('button', {
+      'class': 'btn cbi-button cbi-button-reset',
+      'type': 'button',
+      'click': function() { ui.hideModal(); }
+    }, [ _('取消') ]);
 
-          var iface = self._active();
+    var deleteButton = E('button', {
+      'class': 'btn cbi-button cbi-button-remove',
+      'type': 'button'
+    }, [ _('删除') ]);
 
-          if (iface && peer.publicKey)
-            unsetOption('wg_topo', iface.name, 'peerkey_' + hashKey(peer.publicKey));
-        }
-        catch (error) {
-          notify(_('删除失败：') + errText(error), 'danger');
-          return;
-        }
+    deleteButton.addEventListener('click', function() {
+      if (deleting)
+        return;
 
-        uci.save().then(function() {
-          return uci.apply();
-        }).then(function() {
-          ui.hideModal();
-          notify(_('节点已删除'));
-          return self._reload();
-        }).catch(function(error) {
-          notify(_('删除失败：') + errText(error), 'danger');
-        });
-      } ]
-    ]);
+      deleting = true;
+      deleteButton.disabled = true;
+
+      try {
+        uci.remove('network', peer.section);
+
+        var iface = self._active();
+
+        if (iface && peer.publicKey)
+          unsetOption('wg_topo', iface.name, 'peerkey_' + hashKey(peer.publicKey));
+      }
+      catch (error) {
+        deleting = false;
+        deleteButton.disabled = false;
+        notify(_('删除失败：') + errText(error), 'danger');
+        return;
+      }
+
+      uci.save().then(function() {
+        return uci.apply();
+      }).then(function() {
+        ui.hideModal();
+        notify(_('节点已删除'));
+        return self._reload();
+      }).catch(function(error) {
+        deleting = false;
+        deleteButton.disabled = false;
+        notify(_('删除失败：') + errText(error), 'danger');
+      });
+    });
+
+    var footer = E('div', { 'class': 'wt-modal-footer right' }, [ cancelButton, deleteButton ]);
+
+    ui.showModal(_('删除节点'), [ content, footer ], 'wt-modal-sm');
   }
 });
