@@ -12,6 +12,7 @@
 | `luci-app-nss-status` | [`luci-app-nss-status/`](./luci-app-nss-status) | 高通 IPQ NSS Wi-Fi 与 ECM 加速状态页，兼容 `nss-wifi-drv` 与 `qca-nss-drv + ecm` | Active |
 | `luci-app-hub` | [`luci-app-hub/`](./luci-app-hub) | 服务合集面板（qBittorrent / OpenList / 1Panel / WorkBuddy2API / Magpie） | Active |
 | `luci-app-netbird-tools` | [`luci-app-netbird-tools/`](./luci-app-netbird-tools) | 独立版 NetBird × PassWall 共存兼容规则守护与状态页 | Active |
+| `luci-app-wg-topo` | [`luci-app-wg-topo/`](./luci-app-wg-topo) | 通用 WireGuard 实时星型拓扑图、Peer 增删启停与模板化离线二维码导出 | Active |
 
 ### 历史归档独立版（Legacy）
 

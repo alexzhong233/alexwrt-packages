@@ -1,0 +1,13 @@
+{
+	"admin/vpn/wg-topo": {
+		"title": "WireGuard 拓扑",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "wg-topo/topology"
+		},
+		"depends": {
+			"acl": [ "luci-app-wg-topo" ]
+		}
+	}
+}

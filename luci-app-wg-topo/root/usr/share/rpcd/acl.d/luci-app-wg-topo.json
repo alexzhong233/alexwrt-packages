@@ -1,0 +1,29 @@
+{
+	"luci-app-wg-topo": {
+		"description": "WireGuard topology viewer and peer management access",
+		"read": {
+			"ubus": {
+				"luci.wireguard": [
+					"getWgInstances",
+					"generateKeyPair",
+					"generatePsk",
+					"getPublicAndPrivateKeyFromPrivate"
+				],
+				"network.interface": [
+					"dump"
+				]
+			},
+			"uci": [
+				"network",
+				"wg_topo",
+				"ddns"
+			]
+		},
+		"write": {
+			"uci": [
+				"network",
+				"wg_topo"
+			]
+		}
+	}
+}
