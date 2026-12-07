@@ -10,7 +10,7 @@
 var POLL_INTERVAL = 5;
 var FRESH_SECONDS = 180;
 var SVG_WIDTH = 920;
-var SVG_HEIGHT = 440;
+var SVG_HEIGHT = 470;
 
 var callGetWgInstances = rpc.declare({
   object: 'luci.wireguard',
@@ -640,8 +640,8 @@ body[data-bg] .wt-view .wt-head-pill {
   font-weight: 700;
   paint-order: stroke;
   stroke: var(--wt-surface);
-  stroke-width: 3px;
-  text-anchor: middle;
+  stroke-width: 4px;
+  stroke-linejoin: round;
 }
 
 .wt-node {
@@ -2014,11 +2014,12 @@ function detectLan(map) {
 
   list.forEach(function(entry) {
     var base = stripCidr(entry);
+    var lower = base.toLowerCase();
 
     if (!v4 && familyOf(base) === 4)
       v4 = entry;
 
-    if (!v6 && familyOf(base) === 6)
+    if (!v6 && familyOf(base) === 6 && (lower.indexOf('fc') === 0 || lower.indexOf('fd') === 0))
       v6 = entry;
   });
 
@@ -2803,6 +2804,30 @@ function peerAddressCidr(peer) {
   return parts.join(', ');
 }
 
+function peerAddressSummary(peer) {
+  var list = asArray(peer.allowedIps);
+  var v4 = '';
+  var v6 = '';
+  var parts = [];
+
+  for (var i = 0; i < list.length; i++) {
+    var base = stripCidr(list[i]);
+
+    if (!v4 && familyOf(base) === 4)
+      v4 = base;
+    else if (!v6 && familyOf(base) === 6)
+      v6 = base;
+  }
+
+  if (v4)
+    parts.push(v4);
+
+  if (v6)
+    parts.push(v6);
+
+  return parts.length ? parts.join(' · ') : '—';
+}
+
 function kpiCard(label, value, meta, tone) {
   return '<article class="wt-kpi wt-card wt-tone-' + esc(tone || 'muted') + '">' +
     '<div class="wt-kpi-label"><span>' + esc(label) + '</span><span class="wt-kpi-dot"></span></div>' +
@@ -2813,13 +2838,21 @@ function kpiCard(label, value, meta, tone) {
 
 function peerCardHtml(peer, iface) {
   var tone = peer.status.tone;
-  var address = peerAddressLabel(peer);
+  var address = peerAddressSummary(peer);
   var endpoint = peer.live.endpoint || joinEndpoint(peer.endpointHost, peer.endpointPort) || '—';
   var rate = peer.rate || 0;
   var handshakeText = peer.status.age === null
     ? (peer.disabled ? _('已停用') : _('从未连接'))
     : formatAge(peer.status.age);
-  var allowedText = peer.allowedIps.join(' ') || '—';
+  var extraRoutes = extractExtraAllowed(peer);
+  var actionsHtml = iface.managed
+    ? '<div class="wt-peer-actions">' +
+      '<button class="wt-button" type="button" data-wt-action="export">' + esc(_('导出二维码')) + '</button>' +
+      '<button class="wt-button" type="button" data-wt-action="edit"' + (peer.section ? '' : ' disabled') + '>' + esc(_('编辑')) + '</button>' +
+      '<button class="wt-button" type="button" data-wt-action="toggle"' + (peer.section ? '' : ' disabled') + '>' + esc(peer.disabled ? _('启用') : _('停用')) + '</button>' +
+      '<button class="wt-button wt-button-danger" type="button" data-wt-action="delete"' + (peer.section ? '' : ' disabled') + '>' + esc(_('删除')) + '</button>' +
+      '</div>'
+    : '';
 
   return '<article class="wt-peer wt-card wt-tone-' + esc(tone) + '" data-wt-peer-card="' + esc(peer.key) + '">' +
     '<header class="wt-peer-head">' +
@@ -2838,15 +2871,10 @@ function peerCardHtml(peer, iface) {
     '<div><dt>' + esc(_('链路速率')) + '</dt><dd data-wt-peer-rate="' + esc(peer.key) + '">' + esc(rate > 0 ? formatRate(rate) : '—') + '</dd></div>' +
     '</dl>' +
     '<div class="wt-peer-extra">' +
-    '<span>' + esc(_('端点')) + ' <b class="wt-mono">' + esc(endpoint) + '</b></span>' +
-    '<span>' + esc(_('AllowedIPs')) + ' <b class="wt-mono">' + esc(allowedText) + '</b></span>' +
+    '<span>' + esc(_('客户端来源 IP')) + ' <b class="wt-mono">' + esc(endpoint) + '</b></span>' +
+    (extraRoutes ? '<span>' + esc(_('额外路由网段')) + ' <b class="wt-mono">' + esc(extraRoutes) + '</b></span>' : '') +
     '</div>' +
-    '<div class="wt-peer-actions">' +
-    '<button class="wt-button" type="button" data-wt-action="export">' + esc(_('导出二维码')) + '</button>' +
-    '<button class="wt-button" type="button" data-wt-action="edit"' + (peer.section ? '' : ' disabled') + '>' + esc(_('编辑')) + '</button>' +
-    '<button class="wt-button" type="button" data-wt-action="toggle"' + (peer.section ? '' : ' disabled') + '>' + esc(peer.disabled ? _('启用') : _('停用')) + '</button>' +
-    '<button class="wt-button wt-button-danger" type="button" data-wt-action="delete"' + (peer.section ? '' : ' disabled') + '>' + esc(_('删除')) + '</button>' +
-    '</div>' +
+    actionsHtml +
     '</article>';
 }
 
@@ -3322,6 +3350,10 @@ return view.extend({
     var peers = iface.peers;
     var count = peers.length;
     var positions = [];
+    var cx = 460;
+    var cy = 250;
+    var rx = 332;
+    var ry = 148;
     var html;
 
     for (var i = 0; i < count; i++) {
@@ -3329,8 +3361,8 @@ return view.extend({
 
       positions.push({
         peer: peers[i],
-        x: 460 + Math.cos(angle) * 332,
-        y: 220 + Math.sin(angle) * 152
+        x: cx + Math.cos(angle) * rx,
+        y: cy + Math.sin(angle) * ry
       });
     }
 
@@ -3339,19 +3371,19 @@ return view.extend({
       '<div><h2>' + esc(_('实时星型拓扑')) + '</h2><p>' + esc(_('绿色为 180 秒内在线，黄色为握手超时，灰色为离线；点击节点可定位卡片。')) + '</p></div>' +
       '<span class="wt-section-count">' + count + ' ' + esc(_('个节点')) + '</span>' +
       '</div>' +
-      '<svg class="wt-topo-svg" viewBox="0 0 920 440" role="img" aria-label="' + esc(_('WireGuard 星型拓扑')) + '">' +
+      '<svg class="wt-topo-svg" viewBox="0 0 ' + SVG_WIDTH + ' ' + SVG_HEIGHT + '" role="img" aria-label="' + esc(_('WireGuard 星型拓扑')) + '">' +
       '<defs>' +
       '<radialGradient id="wt-core-glow" cx="50%" cy="50%" r="50%">' +
       '<stop class="wt-grad-stop-a" offset="0%"/>' +
       '<stop class="wt-grad-stop-b" offset="100%"/>' +
       '</radialGradient>' +
       '</defs>' +
-      '<ellipse class="wt-orbit" cx="460" cy="220" rx="332" ry="152"/>' +
-      '<circle class="wt-core-glow" cx="460" cy="220" r="110"/>';
+      '<ellipse class="wt-orbit" cx="' + cx + '" cy="' + cy + '" rx="' + rx + '" ry="' + ry + '"/>' +
+      '<circle class="wt-core-glow" cx="' + cx + '" cy="' + cy + '" r="110"/>';
 
     positions.forEach(function(position) {
-      var dx = position.x - 460;
-      var dy = position.y - 220;
+      var dx = position.x - cx;
+      var dy = position.y - cy;
       var distance = Math.sqrt(dx * dx + dy * dy);
       var rate = position.peer.rate || 0;
       var active = rate > 0;
@@ -3360,28 +3392,47 @@ return view.extend({
       var y1;
       var x2;
       var y2;
+      var mx;
+      var my;
+      var rateX;
+      var rateY;
+      var anchor;
 
       if (!distance)
         distance = 1;
 
-      x1 = 460 + dx / distance * 52;
-      y1 = 220 + dy / distance * 52;
+      x1 = cx + dx / distance * 52;
+      y1 = cy + dy / distance * 52;
       x2 = position.x - dx / distance * 30;
       y2 = position.y - dy / distance * 30;
 
       html += '<line class="wt-link wt-tone-' + esc(tone) + (active ? ' is-active' : '') + '" x1="' + x1.toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + x2.toFixed(1) + '" y2="' + y2.toFixed(1) + '"/>';
 
       if (active) {
-        html += '<text class="wt-link-rate wt-tone-' + esc(tone) + '" x="' + ((x1 + x2) / 2).toFixed(1) + '" y="' + (((y1 + y2) / 2) - 7).toFixed(1) + '">' + esc(formatRate(rate)) + '</text>';
+        mx = (x1 + x2) / 2;
+        my = (y1 + y2) / 2;
+
+        if (Math.abs(dx) < 90) {
+          rateX = mx + 12;
+          rateY = my + 4;
+          anchor = 'start';
+        }
+        else {
+          rateX = mx;
+          rateY = my - 10;
+          anchor = 'middle';
+        }
+
+        html += '<text class="wt-link-rate wt-tone-' + esc(tone) + '" x="' + rateX.toFixed(1) + '" y="' + rateY.toFixed(1) + '" text-anchor="' + anchor + '">' + esc(formatRate(rate)) + '</text>';
       }
     });
 
     html += '<g class="wt-core">' +
-      '<circle class="wt-core-halo" cx="460" cy="220" r="66"/>' +
-      '<circle class="wt-core-ring" cx="460" cy="220" r="48"/>' +
-      '<circle class="wt-core-disc" cx="460" cy="220" r="40"/>' +
-      '<text class="wt-core-title" x="460" y="216">' + esc(iface.name) + '</text>' +
-      '<text class="wt-core-sub" x="460" y="236">WireGuard</text>' +
+      '<circle class="wt-core-halo" cx="' + cx + '" cy="' + cy + '" r="66"/>' +
+      '<circle class="wt-core-ring" cx="' + cx + '" cy="' + cy + '" r="48"/>' +
+      '<circle class="wt-core-disc" cx="' + cx + '" cy="' + cy + '" r="40"/>' +
+      '<text class="wt-core-title" x="' + cx + '" y="' + (cy - 4) + '">' + esc(iface.name) + '</text>' +
+      '<text class="wt-core-sub" x="' + cx + '" y="' + (cy + 16) + '">WireGuard</text>' +
       '</g>';
 
     positions.forEach(function(position) {
@@ -3390,6 +3441,10 @@ return view.extend({
       var label = shorten(peer.name, 16);
       var address = peerAddressLabel(peer);
       var initial = initialOf(peer.name);
+      var dy = position.y - cy;
+      var topArc = dy < -95;
+      var labelY = topArc ? (position.y - 54) : (position.y + 44);
+      var ipY = topArc ? (position.y - 38) : (position.y + 58);
 
       html += '<g class="wt-node wt-tone-' + esc(tone) + '" data-wt-peer="' + esc(peer.key) + '" tabindex="0" role="button" aria-label="' + esc(peer.name + ' ' + peer.status.label) + '">' +
         '<circle class="wt-node-halo" cx="' + position.x.toFixed(1) + '" cy="' + position.y.toFixed(1) + '" r="36"/>' +
@@ -3397,13 +3452,13 @@ return view.extend({
         '<circle class="wt-node-disc" cx="' + position.x.toFixed(1) + '" cy="' + position.y.toFixed(1) + '" r="22"/>' +
         '<text class="wt-node-initial" x="' + position.x.toFixed(1) + '" y="' + position.y.toFixed(1) + '">' + esc(initial) + '</text>' +
         '<circle class="wt-node-status" cx="' + (position.x + 20).toFixed(1) + '" cy="' + (position.y - 20).toFixed(1) + '" r="5"/>' +
-        '<text class="wt-node-label" x="' + position.x.toFixed(1) + '" y="' + (position.y + 44).toFixed(1) + '">' + esc(label) + '</text>' +
-        '<text class="wt-node-ip" x="' + position.x.toFixed(1) + '" y="' + (position.y + 58).toFixed(1) + '">' + esc(address) + '</text>' +
+        '<text class="wt-node-label" x="' + position.x.toFixed(1) + '" y="' + labelY.toFixed(1) + '">' + esc(label) + '</text>' +
+        '<text class="wt-node-ip" x="' + position.x.toFixed(1) + '" y="' + ipY.toFixed(1) + '">' + esc(address) + '</text>' +
         '</g>';
     });
 
     if (!positions.length)
-      html += '<text class="wt-empty-svg" x="460" y="310">' + esc(_('暂无节点，点击「+ 新建节点」开始')) + '</text>';
+      html += '<text class="wt-empty-svg" x="' + cx + '" y="330">' + esc(_('暂无节点，点击「+ 新建节点」开始')) + '</text>';
 
     html += '</svg></div>';
     return html;
@@ -4027,6 +4082,9 @@ return view.extend({
       setOrUnset('network', sectionId, 'endpoint_host', values.endpointHost);
       setOrUnset('network', sectionId, 'endpoint_port', values.endpointPort);
       setOrUnset('network', sectionId, 'disabled', values.enabled ? '0' : '1');
+
+      if (peer && peer.section && uciGet('network', sectionId, 'private_key'))
+        setOrUnset('network', sectionId, 'private_key', values.privateKey);
 
       return ensureTopoSection(iface.name).then(function() {
         if (peer && peer.publicKey && peer.publicKey !== values.publicKey)
