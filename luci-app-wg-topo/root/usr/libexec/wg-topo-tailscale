@@ -1,0 +1,5 @@
+#!/bin/sh
+# Read Tailscale runtime status JSON for luci-app-wg-topo (zero-daemon, read-only).
+TS=$(command -v tailscale 2>/dev/null || true)
+[ -n "$TS" ] && [ -x "$TS" ] || exit 0
+exec "$TS" status --json 2>/dev/null

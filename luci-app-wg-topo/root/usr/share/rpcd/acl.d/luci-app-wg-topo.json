@@ -17,7 +17,12 @@
 				"network",
 				"wg_topo",
 				"ddns"
-			]
+			],
+			"file": {
+				"/usr/libexec/wg-topo-tailscale": [
+					"exec"
+				]
+			}
 		},
 		"write": {
 			"uci": [

@@ -6,11 +6,29 @@
 'require ui';
 'require dom';
 'require uqr';
+'require fs';
 
 var POLL_INTERVAL = 5;
 var FRESH_SECONDS = 180;
 var SVG_WIDTH = 920;
 var SVG_HEIGHT = 470;
+var TAILSCALE_CTL = '/usr/libexec/wg-topo-tailscale';
+
+function fetchTailscaleStatus() {
+  return fs.exec(TAILSCALE_CTL, []).then(function(res) {
+    if (!res || res.code !== 0 || !res.stdout)
+      return null;
+
+    try {
+      return JSON.parse(res.stdout);
+    }
+    catch (ignored) {
+      return null;
+    }
+  }).catch(function() {
+    return null;
+  });
+}
 
 var callGetWgInstances = rpc.declare({
   object: 'luci.wireguard',
@@ -2420,7 +2438,125 @@ function buildInstance(name, liveInstance, dumpItem, map) {
   };
 }
 
-function buildModel(wgResult, dump) {
+function detectDdnsHost() {
+  var list = uciSectionList('ddns', 'service');
+
+  for (var i = 0; i < list.length; i++) {
+    var sec = list[i];
+
+    if (sec.enabled === '0' || sec.enabled === 0 || sec.enabled === false)
+      continue;
+
+    var host = String(sec.lookup_host || sec.domain || '').trim();
+
+    if (host)
+      return host;
+  }
+
+  return '';
+}
+
+function parseIsoTimestamp(value) {
+  if (!value || typeof value !== 'string')
+    return null;
+
+  if (value.indexOf('0001-01-01') === 0)
+    return null;
+
+  var ms = Date.parse(value);
+
+  return isNaN(ms) || ms <= 0 ? null : ms;
+}
+
+function buildTailscaleInstance(ts, map) {
+  if (!isObject(ts) || ts.BackendState !== 'Running' || !isObject(ts.Self))
+    return null;
+
+  var selfNode = ts.Self;
+  var selfAddrs = asArray(selfNode.TailscaleIPs).filter(Boolean);
+  var rawPeers = isObject(ts.Peer) ? ts.Peer : {};
+  var peers = [];
+  var online = 0;
+  var traffic = 0;
+
+  Object.keys(rawPeers).forEach(function(peerKey) {
+    var item = rawPeers[peerKey];
+
+    if (!isObject(item))
+      return;
+
+    var publicKey = String(item.PublicKey || peerKey || '');
+    var rawName = item.HostName || '';
+
+    if (!rawName && item.DNSName)
+      rawName = String(item.DNSName).replace(/\.$/, '').split('.')[0];
+
+    var name = rawName || (publicKey ? ('ts-' + shortKey(publicKey)) : _('未命名节点'));
+    var curAddr = item.CurAddr ? String(item.CurAddr).trim() : '';
+    var relay = item.Relay ? String(item.Relay).trim() : '';
+    var endpoint = curAddr || (relay ? ('DERP(' + relay + ')') : '');
+    var hsMs = parseIsoTimestamp(item.LastHandshake);
+    var rx = num(item.RxBytes) || 0;
+    var tx = num(item.TxBytes) || 0;
+    var age = hsMs ? handshakeAge(hsMs) : null;
+    var isOnline = item.Online === true || item.Active === true;
+    var status = isOnline
+      ? { tone: 'good', label: (!curAddr && relay) ? _('中继在线') : _('在线'), age: age }
+      : { tone: 'muted', label: _('离线'), age: age };
+    var peer = {
+      interface: 'tailscale',
+      section: '',
+      key: publicKey || name,
+      name: String(name),
+      publicKey: publicKey,
+      privateKey: '',
+      presharedKey: '',
+      allowedIps: asArray(item.TailscaleIPs).filter(Boolean),
+      routeAllowed: false,
+      keepalive: '',
+      endpointHost: '',
+      endpointPort: '',
+      disabled: false,
+      live: {
+        handshake: hsMs,
+        rx: rx,
+        tx: tx,
+        endpoint: endpoint
+      },
+      status: status,
+      traffic: rx + tx,
+      rate: 0
+    };
+
+    if (peer.status.tone === 'good')
+      online++;
+
+    traffic += peer.traffic;
+    peers.push(peer);
+  });
+
+  var tailnet = (isObject(ts.CurrentTailnet) && ts.CurrentTailnet.Name) || ts.MagicDNSSuffix || '';
+
+  return {
+    name: 'tailscale',
+    kind: 'tailscale',
+    tailnet: String(tailnet),
+    managed: false,
+    publicKey: String(selfNode.PublicKey || ''),
+    addresses: selfAddrs,
+    listenPort: null,
+    mtu: null,
+    savedEndpoint: '',
+    lan: detectLan(map),
+    wan: detectWan(map, 'tailscale'),
+    peers: peers,
+    online: online,
+    traffic: traffic,
+    totalRate: 0
+  };
+}
+
+function buildModel(wgResult, dump, tsResult) {
   var map = dumpMap(dump);
   var liveInstances = normalizeInstances(wgResult);
   var liveByName = {};
@@ -2437,6 +2573,11 @@ function buildModel(wgResult, dump) {
   list = names.map(function(name) {
     return buildInstance(name, liveByName[name] || null, map[name] || null, map);
   });
+
+  var tsInstance = buildTailscaleInstance(tsResult, map);
+
+  if (tsInstance)
+    list.push(tsInstance);
 
   return { list: list, lan: detectLan(map) };
 }
@@ -2950,10 +3091,12 @@ return view.extend({
     return Promise.all([
       uci.load('network').catch(function() { return null; }),
       uci.load('wg_topo').catch(function() { return null; }),
+      uci.load('ddns').catch(function() { return null; }),
       callGetWgInstances().catch(function() { return null; }),
-      callInterfaceDump().catch(function() { return []; })
+      callInterfaceDump().catch(function() { return []; }),
+      fetchTailscaleStatus()
     ]).then(function(results) {
-      return { wg: results[2], dump: results[3] };
+      return { wg: results[3], dump: results[4], ts: results[5] };
     });
   },
 
@@ -2966,11 +3109,12 @@ return view.extend({
     this._root = root;
     this._wgRaw = data ? data.wg : null;
     this._dumpRaw = data ? data.dump : null;
+    this._tsRaw = data ? data.ts : null;
     this._prevStats = {};
     this._selectedKey = null;
     this._exportMode = 'lan';
     this._editorSaving = false;
-    this._model = buildModel(this._wgRaw, this._dumpRaw);
+    this._model = buildModel(this._wgRaw, this._dumpRaw, this._tsRaw);
     this._activeName = this._model.list.length ? this._model.list[0].name : null;
 
     root.appendChild(this._createHead());
@@ -3124,18 +3268,23 @@ return view.extend({
     if (iface.mtu)
       meta.push('MTU ' + iface.mtu);
 
+    if (iface.tailnet)
+      meta.push('Tailnet ' + iface.tailnet);
+
     if (iface.addresses.length)
       meta.push(iface.addresses.join(' · '));
 
     if (!iface.managed) {
+      var roHint = iface.kind === 'tailscale'
+        ? _('由 Tailscale 守护进程管理（支持直连与 DERP 中继），当前仅提供只读拓扑与流量监控。')
+        : _('该接口由外部服务管理（非 UCI wireguard 接口），当前仅提供只读拓扑与流量监控。');
+
       this._toolbarNode.appendChild(E('div', { 'class': 'wt-toolbar wt-card' }, [
         E('div', { 'class': 'wt-toolbar-main' }, [
           E('div', { 'class': 'wt-toolbar-kicker' }, [ _('当前接口') + ' · ' + iface.name + ' · ' + _('只读监控') ]),
           E('div', { 'class': 'wt-toolbar-meta' }, [ meta.length ? meta.join(' · ') : _('未读取到接口参数') ])
         ]),
-        E('div', { 'class': 'wt-toolbar-hint' }, [
-          _('该接口由外部服务管理（非 UCI wireguard 接口），当前仅提供只读拓扑与流量监控。')
-        ])
+        E('div', { 'class': 'wt-toolbar-hint' }, [ roHint ])
       ]));
       return;
     }
@@ -3174,11 +3323,11 @@ return view.extend({
   },
 
   _suggestEndpoint: function(iface) {
-    var host = '';
+    var host = detectDdnsHost();
 
-    if (iface.wan.ipv4.length)
+    if (!host && iface.wan.ipv4.length)
       host = iface.wan.ipv4[0];
-    else if (iface.wan.ipv6.length)
+    else if (!host && iface.wan.ipv6.length)
       host = iface.wan.ipv6[0];
 
     if (!host)
@@ -3208,16 +3357,20 @@ return view.extend({
 
     try { uci.unload('network'); } catch (ignored) {}
     try { uci.unload('wg_topo'); } catch (ignored) {}
+    try { uci.unload('ddns'); } catch (ignored) {}
 
     return Promise.all([
       uci.load('network').catch(function() { return null; }),
       uci.load('wg_topo').catch(function() { return null; }),
+      uci.load('ddns').catch(function() { return null; }),
       callGetWgInstances().catch(function() { return self._wgRaw; }),
-      callInterfaceDump().catch(function() { return self._dumpRaw; })
+      callInterfaceDump().catch(function() { return self._dumpRaw; }),
+      fetchTailscaleStatus()
     ]).then(function(results) {
-      self._wgRaw = results[2];
-      self._dumpRaw = results[3];
-      self._model = buildModel(self._wgRaw, self._dumpRaw);
+      self._wgRaw = results[3];
+      self._dumpRaw = results[4];
+      self._tsRaw = results[5];
+      self._model = buildModel(self._wgRaw, self._dumpRaw, self._tsRaw);
 
       if (self._activeName && !self._findInterface(self._activeName))
         self._activeName = self._model.list.length ? self._model.list[0].name : null;
@@ -3233,14 +3386,16 @@ return view.extend({
 
     return Promise.all([
       callGetWgInstances().catch(function() { return self._wgRaw; }),
-      callInterfaceDump().catch(function() { return self._dumpRaw; })
+      callInterfaceDump().catch(function() { return self._dumpRaw; }),
+      fetchTailscaleStatus()
     ]).then(function(results) {
       self._wgRaw = results[0];
       self._dumpRaw = results[1];
+      self._tsRaw = results[2];
 
       var current = self._activeName;
 
-      self._model = buildModel(self._wgRaw, self._dumpRaw);
+      self._model = buildModel(self._wgRaw, self._dumpRaw, self._tsRaw);
 
       if (current && !self._findInterface(current))
         self._activeName = self._model.list.length ? self._model.list[0].name : null;

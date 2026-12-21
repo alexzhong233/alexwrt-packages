@@ -12,7 +12,7 @@
 | `luci-app-nss-status` | [`luci-app-nss-status/`](./luci-app-nss-status) | 高通 IPQ NSS Wi-Fi 与 ECM 加速状态页，兼容 `nss-wifi-drv` 与 `qca-nss-drv + ecm` | Active |
 | `luci-app-hub` | [`luci-app-hub/`](./luci-app-hub) | 服务合集面板（qBittorrent / OpenList / 1Panel / WorkBuddy2API / Magpie） | Active |
 | `luci-app-netbird-tools` | [`luci-app-netbird-tools/`](./luci-app-netbird-tools) | 独立版 NetBird × PassWall 共存兼容规则守护与状态页 | Active |
-| `luci-app-wg-topo` | [`luci-app-wg-topo/`](./luci-app-wg-topo) | 通用 WireGuard 实时星型拓扑图、Peer 增删启停与模板化离线二维码导出 | Active |
+| `luci-app-wg-topo` | [`luci-app-wg-topo/`](./luci-app-wg-topo) | 通用 WireGuard / Tailscale 实时星型拓扑图、Peer 增删启停与模板化离线二维码导出 | Active |
 | `node-audit` | [`node-audit/`](./node-audit) | 自建 Mihomo / Clash 节点体检与纯净 IP 扫描 Go 工具（`/usr/bin/node-audit`，纯标准库，自动识别 Nikki / OpenClash 生效配置） | Active |
 | `luci-app-node-audit` | [`luci-app-node-audit/`](./luci-app-node-audit) | 节点体检与 Nikki 流量/报错监控 LuCI 界面（「VPN → 节点与流量监控」，依赖 `node-audit`） | Active |
 
