@@ -87,17 +87,22 @@ func renderMarkdown(data *AuditOutput) string {
 		if r.OpenAI != nil {
 			oa = r.OpenAI.Detail
 		}
+		cl := "-"
+		if r.Claude != nil {
+			cl = r.Claude.Detail
+		}
 		b.WriteString(fmt.Sprintf("| %d | `%s` | %s | %dms / %d%% | %s | `%s` | %s | %s | %s | %s | %s | %s / %s / %s / %s | %s | **%s** (%s) |\n",
 			idx, r.Provider, esc(r.Name), r.Delay, r.LossPct, r.StackType, ipStr, cfStr,
 			ip.NativeStatus, ip.IPType, strings.Join(flags, " "), chg,
-			r.Netflix, r.YouTube, r.Disney, r.TikTok, oa, r.ClaudeSafety.Grade, r.Claude.Detail))
+			r.Netflix, r.YouTube, r.Disney, r.TikTok, oa, r.ClaudeSafety.Grade, esc(cl)))
 	}
 
 	var deadByProv = map[string][]string{}
 	deadTotal := 0
 	for _, r := range data.Results {
 		if !r.Alive {
-			deadByProv[r.Provider] = append(deadByProv[r.Provider], "`"+r.Name+"`")
+			safeName := strings.ReplaceAll(esc(r.Name), "`", "\\`")
+			deadByProv[r.Provider] = append(deadByProv[r.Provider], "`"+safeName+"`")
 			deadTotal++
 		}
 	}
@@ -277,6 +282,10 @@ function init() {
   ).join('');
 
   document.getElementById('search').addEventListener('input', e => { state.q = e.target.value.trim().toLowerCase(); render(); });
+  document.getElementById('tbody').addEventListener('click', e => {
+    const b = e.target.closest('.ip-btn[data-ip]');
+    if (b) copyIp(b.dataset.ip);
+  });
   document.getElementById('provPills').addEventListener('click', e => {
     const b = e.target.closest('[data-prov]'); if (!b) return;
     state.provider = b.dataset.prov;
@@ -369,9 +378,9 @@ function render() {
       : '<span>' + esc(ip.country || r.cfLoc) + '</span><div class="sub">CF一致</div>';
 
     const ipLines = [];
-    if (r.ipv4) ipLines.push('<button class="ip-btn" onclick="copyIp(\'' + esc(r.ipv4) + '\')">v4: ' + esc(r.ipv4) + '</button>');
-    if (r.ipv6) ipLines.push('<button class="ip-btn" style="color:#c4b5fd" onclick="copyIp(\'' + esc(r.ipv6) + '\')">v6: ' + esc(r.ipv6) + '</button>');
-    if (!ipLines.length && r.exitIp) ipLines.push('<button class="ip-btn" onclick="copyIp(\'' + esc(r.exitIp) + '\')">' + esc(r.exitIp) + '</button>');
+    if (r.ipv4) ipLines.push('<button class="ip-btn" data-ip="' + esc(r.ipv4) + '">v4: ' + esc(r.ipv4) + '</button>');
+    if (r.ipv6) ipLines.push('<button class="ip-btn" style="color:#c4b5fd" data-ip="' + esc(r.ipv6) + '">v6: ' + esc(r.ipv6) + '</button>');
+    if (!ipLines.length && r.exitIp) ipLines.push('<button class="ip-btn" data-ip="' + esc(r.exitIp) + '">' + esc(r.exitIp) + '</button>');
     if (r.alive) ipLines.push('<div class="sub">' + esc(r.stackType || '') + '</div>');
 
     const shareParts = [];
