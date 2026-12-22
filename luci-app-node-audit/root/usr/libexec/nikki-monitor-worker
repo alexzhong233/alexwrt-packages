@@ -14,6 +14,7 @@
 
 TMP_DIR=/tmp/nikki_agg
 PIDFILE=/var/run/nikki-monitor.pid
+CURL_PIDFILE=/tmp/nikki-monitor-curl.$$.pid
 
 uci_get() { uci -q get "node_audit.$1" 2>/dev/null; }
 
@@ -25,6 +26,10 @@ persist_dir=$(uci_get monitor.persist_dir)
 
 [ -n "$api_url" ] || api_url='http://127.0.0.1:9090'
 [ -n "$log_level" ] || log_level='debug'
+case "$log_level" in
+	debug|info|warning|error) ;;
+	*) log_level='debug' ;;
+esac
 [ -n "$persist" ] || persist='0'
 [ -n "$flush_interval" ] || flush_interval='1800'
 if [ -z "$persist_dir" ] && grep -q ' /mnt/sda1 ' /proc/mounts 2>/dev/null; then
@@ -63,9 +68,16 @@ FLUSHER_PID=''
 CHILD_PID=''
 cleanup() {
 	[ -n "$FLUSHER_PID" ] && kill "$FLUSHER_PID" 2>/dev/null || :
+	if [ -f "$CURL_PIDFILE" ]; then
+		_cpid=$(cat "$CURL_PIDFILE" 2>/dev/null)
+		[ -n "$_cpid" ] && kill "$_cpid" 2>/dev/null || :
+		rm -f "$CURL_PIDFILE"
+	fi
 	[ -n "$CHILD_PID" ] && kill "$CHILD_PID" 2>/dev/null || :
 	sync_persist
-	rm -f "$PIDFILE"
+	if [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ]; then
+		rm -f "$PIDFILE"
+	fi
 	exit 0
 }
 trap cleanup INT TERM HUP QUIT
@@ -81,7 +93,7 @@ if [ "$persist" = "1" ]; then
 fi
 
 while :; do
-	curl -sN "$log_url" 2>/dev/null | awk -v dir="$TMP_DIR" '
+	( curl -sN "$log_url" 2>/dev/null & echo $! > "$CURL_PIDFILE"; wait $! ) | awk -v dir="$TMP_DIR" '
 	BEGIN {
 		n = 0
 		for (k in hits) delete hits[k]
@@ -139,5 +151,6 @@ while :; do
 	CHILD_PID=$!
 	wait "$CHILD_PID" 2>/dev/null || :
 	CHILD_PID=''
+	rm -f "$CURL_PIDFILE"
 	sleep 3
 done
